@@ -1,48 +1,66 @@
+// screens/shared/auth_wrapper.dart
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import '../../models/user_model.dart';
-import '../superadmin/superadmin_dashboard.dart';
+import '../../services/auth_service.dart';
 import '../admin/admin_dashboard.dart';
-import '../member/member_dashboard.dart';
 import '../login_screen.dart';
+import '../member/member_dashboard.dart';
+import '../superadmin/superadmin_dashboard.dart';
 
 class AuthWrapper extends StatelessWidget {
   const AuthWrapper({super.key});
 
-  Future<UserModel?> _getUser() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) return null;
-    final snapshot =
-    await FirebaseFirestore.instance.collection('users').doc(user.uid).get();
-    if (!snapshot.exists) return null;
-    return UserModel.fromMap(snapshot.data()!);
-  }
-
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<UserModel?>(
-      future: _getUser(),
+    final authService = Provider.of<AuthService>(context);
+    return StreamBuilder<User?>(
+      stream: authService.authStateChanges,
       builder: (context, snapshot) {
-        if (!snapshot.hasData) return const LoginScreen();
-
-        final user = snapshot.data!;
-        if (!user.approved) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
           return const Scaffold(
-            body: Center(child: Text('Waiting for approval...')),
+            body: Center(child: CircularProgressIndicator()),
           );
         }
-
-        switch (user.role) {
-          case 'SuperAdmin':
-            return const SuperAdminDashboard();
-          case 'Admin':
-            return const AdminDashboard();
-          case 'Member':
-            return const MemberDashboard();
-          default:
-            return const LoginScreen();
+        if (snapshot.hasData) {
+          return FutureBuilder<String?>(
+            future: authService.getUserRole(snapshot.data!.uid),
+            builder: (context, roleSnapshot) {
+              if (roleSnapshot.connectionState == ConnectionState.waiting) {
+                return const Scaffold(
+                  body: Center(child: CircularProgressIndicator()),
+                );
+              }
+              if (roleSnapshot.hasError || roleSnapshot.data == null) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  authService.signOut();
+                  Navigator.of(context).pushReplacementNamed('/login');
+                });
+                return const Scaffold(
+                  body: Center(child: Text("User role not found. Redirecting to login...")),
+                );
+              }
+              final role = roleSnapshot.data!;
+              switch (role) {
+                case 'Member':
+                  return const MemberDashboard();
+                case 'Admin':
+                  return const AdminDashboard();
+                case 'SuperAdmin':
+                  return const SuperAdminDashboard();
+                default:
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    authService.signOut();
+                    Navigator.of(context).pushReplacementNamed('/login');
+                  });
+                  return const Scaffold(
+                    body: Center(child: Text("Unknown user role. Redirecting to login...")),
+                  );
+              }
+            },
+          );
         }
+        return const LoginScreen();
       },
     );
   }

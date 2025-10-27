@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:intl/intl.dart';
 
 class MemberDashboard extends StatefulWidget {
   const MemberDashboard({super.key});
@@ -12,75 +13,372 @@ class MemberDashboard extends StatefulWidget {
 class _MemberDashboardState extends State<MemberDashboard> {
   final _firestore = FirebaseFirestore.instance;
   final _auth = FirebaseAuth.instance;
+  final List<String> prayers = ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"];
+  bool _startTime = false;
+  bool _endTime = false;
 
-  void _markAttendance(String type) async {
+  /// Record a prayer performance
+  Future<void> _markPrayer(String prayer, bool jamah) async {
+    final uid = _auth.currentUser!.uid;
+    final date = DateFormat('yyyy-MM-dd').format(DateTime.now());
     await _firestore
-        .collection('attendance')
-        .doc(_auth.currentUser!.uid)
-        .set({'status': type, 'date': DateTime.now()});
+        .collection('users')
+        .doc(uid)
+        .collection('prayers')
+        .doc("$date-$prayer")
+        .set({
+      'prayer': prayer,
+      'jamah': jamah,
+      'timestamp': DateTime.now(),
+      'date': date,
+    });
     ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Attendance marked as $type")));
+      SnackBar(content: Text("Recorded $prayer as ${jamah ? 'Jamah' : 'Home'}")),
+    );
   }
 
-  void _markPrayer(String prayer, bool jamah) async {
+  /// Mark attendance based on start and end time toggles
+  Future<void> _markAttendance() async {
+    final uid = _auth.currentUser!.uid;
+    final weekStartDate = DateTime.now().subtract(Duration(days: DateTime.now().weekday - 1));
+    final weekKey = DateFormat('yyyy-MM-dd').format(weekStartDate);
+    String status;
+    if (_startTime && _endTime) {
+      status = "Full";
+    } else if (_startTime || _endTime) {
+      status = "Partial";
+    } else {
+      status = "Absent";
+    }
     await _firestore
-        .collection('prayers')
+        .collection('users')
+        .doc(uid)
+        .collection('attendance')
+        .doc(weekKey)
+        .set({
+      'status': status,
+      'startTime': _startTime,
+      'endTime': _endTime,
+      'timestamp': DateTime.now(),
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text("Marked attendance as $status")),
+    );
+  }
+
+  /// Delete an activity (prayer or attendance)
+  Future<void> _deleteActivity(String collection, String docId, String title) async {
+    await _firestore
+        .collection('users')
         .doc(_auth.currentUser!.uid)
-        .collection('records')
-        .doc(prayer)
-        .set({'jamah': jamah, 'date': DateTime.now()});
+        .collection(collection)
+        .doc(docId)
+        .delete();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text("$title deleted.")),
+    );
+  }
+
+  /// Edit prayer record
+  Future<void> _editPrayer(String docId, bool newJamah) async {
+    await _firestore
+        .collection('users')
+        .doc(_auth.currentUser!.uid)
+        .collection('prayers')
+        .doc(docId)
+        .update({'jamah': newJamah});
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text("Prayer updated.")),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final uid = _auth.currentUser!.uid;
     return Scaffold(
-      appBar: AppBar(title: const Text("Member Dashboard")),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: ListView(
-          children: [
-            const Text("Weekly Attendance", style: TextStyle(fontSize: 18)),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
+      appBar: AppBar(
+        title: const Text("Member Dashboard"),
+        centerTitle: true,
+        backgroundColor: Colors.teal,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.logout),
+            onPressed: () async {
+              await _auth.signOut();
+              Navigator.of(context).pushNamedAndRemoveUntil(
+                '/login',
+                    (Route<dynamic> route) => false,
+              );
+            },
+          ),
+        ],
+      ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth > 600;
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
               children: [
-                ElevatedButton(
-                    onPressed: () => _markAttendance("Full"),
-                    child: const Text("Full")),
-                ElevatedButton(
-                    onPressed: () => _markAttendance("Partial"),
-                    child: const Text("Partial")),
-                ElevatedButton(
-                    onPressed: () => _markAttendance("Absent"),
-                    child: const Text("Absent")),
+                // --- Weekly Attendance Section ---
+                Card(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  elevation: 4,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          "Weekly Meeting Attendance",
+                          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          "Meeting held every Friday.\nToggle your attendance:",
+                          style: TextStyle(color: Colors.grey[700]),
+                        ),
+                        const SizedBox(height: 16),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: [
+                            Column(
+                              children: [
+                                const Text("Joined at Start"),
+                                Switch(
+                                  value: _startTime,
+                                  onChanged: (value) {
+                                    setState(() {
+                                      _startTime = value;
+                                    });
+                                  },
+                                ),
+                              ],
+                            ),
+                            Column(
+                              children: [
+                                const Text("Stayed till End"),
+                                Switch(
+                                  value: _endTime,
+                                  onChanged: (value) {
+                                    setState(() {
+                                      _endTime = value;
+                                    });
+                                  },
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        ElevatedButton.icon(
+                          icon: const Icon(Icons.check_circle),
+                          onPressed: _markAttendance,
+                          label: const Text("Mark Attendance"),
+                          style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                // --- Display Weekly Attendance ---
+                Card(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  elevation: 4,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          "My Weekly Attendance",
+                          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 8),
+                        StreamBuilder<QuerySnapshot>(
+                          stream: _firestore
+                              .collection('users')
+                              .doc(uid)
+                              .collection('attendance')
+                              .orderBy('timestamp', descending: true)
+                              .snapshots(),
+                          builder: (context, snapshot) {
+                            if (!snapshot.hasData) {
+                              return const Center(child: CircularProgressIndicator());
+                            }
+                            final docs = snapshot.data!.docs;
+                            if (docs.isEmpty) {
+                              return const Padding(
+                                padding: EdgeInsets.all(12),
+                                child: Text("No attendance recorded yet."),
+                              );
+                            }
+                            return Column(
+                              children: docs.map((doc) {
+                                final data = doc.data() as Map<String, dynamic>;
+                                return Card(
+                                  color: Colors.grey[50],
+                                  child: ListTile(
+                                    title: Text("Status: ${data['status']}"),
+                                    subtitle: Text(
+                                      DateFormat('MMM d, yyyy – hh:mm a').format(data['timestamp'].toDate()),
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                // --- Daily Prayer Section ---
+                Card(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  elevation: 4,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          "Daily Prayer Record",
+                          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 8),
+                        ...prayers.map((prayer) {
+                          return ListTile(
+                            title: Text(prayer, style: const TextStyle(fontSize: 16)),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TextButton(
+                                  onPressed: () => _markPrayer(prayer, true),
+                                  child: const Text("Jamah", style: TextStyle(color: Colors.green)),
+                                ),
+                                TextButton(
+                                  onPressed: () => _markPrayer(prayer, false),
+                                  child: const Text("Home", style: TextStyle(color: Colors.orange)),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                // --- Activity Log ---
+                Card(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  elevation: 4,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          "My Activity",
+                          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 8),
+                        StreamBuilder<QuerySnapshot>(
+                          stream: _firestore
+                              .collection('users')
+                              .doc(uid)
+                              .collection('prayers')
+                              .orderBy('timestamp', descending: true)
+                              .snapshots(),
+                          builder: (context, snapshot) {
+                            if (!snapshot.hasData) {
+                              return const Center(child: CircularProgressIndicator());
+                            }
+                            final docs = snapshot.data!.docs;
+                            if (docs.isEmpty) {
+                              return const Padding(
+                                padding: EdgeInsets.all(12),
+                                child: Text("No activities yet."),
+                              );
+                            }
+                            return ListView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              itemCount: docs.length,
+                              itemBuilder: (context, index) {
+                                final doc = docs[index];
+                                final data = doc.data() as Map<String, dynamic>;
+                                return Card(
+                                  margin: const EdgeInsets.symmetric(vertical: 4),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  elevation: 2,
+                                  child: ListTile(
+                                    leading: CircleAvatar(
+                                      backgroundColor: data['jamah'] ? Colors.green : Colors.orange,
+                                      child: Text(
+                                        data['prayer'][0],
+                                        style: const TextStyle(color: Colors.white),
+                                      ),
+                                    ),
+                                    title: Text(
+                                      data['prayer'],
+                                      style: const TextStyle(fontWeight: FontWeight.bold),
+                                    ),
+                                    subtitle: Text(
+                                      DateFormat('MMM d, yyyy – hh:mm a').format(data['timestamp'].toDate()),
+                                    ),
+                                    trailing: PopupMenuButton<String>(
+                                      onSelected: (value) {
+                                        if (value == 'edit') {
+                                          _editPrayer(doc.id, !data['jamah']);
+                                        } else if (value == 'delete') {
+                                          _deleteActivity('prayers', doc.id, 'Prayer');
+                                        }
+                                      },
+                                      itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                                        const PopupMenuItem<String>(
+                                          value: 'edit',
+                                          child: ListTile(
+                                            leading: Icon(Icons.edit, color: Colors.blue),
+                                            title: Text('Edit'),
+                                          ),
+                                        ),
+                                        const PopupMenuItem<String>(
+                                          value: 'delete',
+                                          child: ListTile(
+                                            leading: Icon(Icons.delete, color: Colors.red),
+                                            title: Text('Delete'),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
-            const SizedBox(height: 24),
-            const Text("Daily Prayer Check", style: TextStyle(fontSize: 18)),
-            const SizedBox(height: 8),
-            for (var prayer in [
-              "Fajr",
-              "Dhuhr",
-              "Asr",
-              "Maghrib",
-              "Isha"
-            ])
-              ListTile(
-                title: Text(prayer),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextButton(
-                        onPressed: () => _markPrayer(prayer, true),
-                        child: const Text("Jamah")),
-                    TextButton(
-                        onPressed: () => _markPrayer(prayer, false),
-                        child: const Text("Home")),
-                  ],
-                ),
-              )
-          ],
-        ),
+          );
+        },
       ),
     );
   }

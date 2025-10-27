@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
+
+import '../services/auth_service.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -14,7 +17,6 @@ class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final TextEditingController emailController = TextEditingController();
   final TextEditingController passwordController = TextEditingController();
-
   bool _isLoading = false;
   bool _isPasswordVisible = false;
 
@@ -25,72 +27,59 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => _isLoading = true);
 
     try {
-      // 1️⃣ Authenticate user
-      UserCredential userCredential = await FirebaseAuth.instance
-          .signInWithEmailAndPassword(
-        email: emailController.text.trim(),
-        password: passwordController.text.trim(),
-      );
+      // 1️⃣ Authenticate user using AuthService
+      final email = emailController.text.trim();
+      final password = passwordController.text.trim();
+      
+      final authService = AuthService();
+      UserCredential userCredential = await authService.signInWithEmailAndPassword(email, password);
 
       // 2️⃣ Get Firestore user role
       final uid = userCredential.user?.uid;
-      final userDoc = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(uid)
-          .get();
-
-      if (!userDoc.exists) {
+      if (uid == null) throw Exception('User ID not found');
+      
+      final role = await authService.getUserRole(uid);
+      
+      if (role == null) {
+        await authService.signOut();
         throw FirebaseAuthException(
           code: 'user-data-missing',
           message: 'User role not found in database',
         );
       }
+      
+      String route;
+      switch (role) {
+        case 'SuperAdmin':
+          route = '/superadmin';
+          break;
+        case 'Admin':
+          route = '/admin';
+          break;
+        case 'Member':
+          route = '/member';
+          break;
+        default:
+          await authService.signOut();
+          throw FirebaseAuthException(
+            code: 'invalid-role',
+            message: 'Invalid user role',
+          );
+      }
 
-      final role = userDoc.data()?['role'] ?? 'Member';
-
-      // 3️⃣ Navigate based on role
       if (mounted) {
-        String route;
-        switch (role) {
-          case 'SuperAdmin':
-            route = '/SuperAdminDashboard';
-            break;
-          case 'Admin':
-            route = '/AdminDashboard';
-            break;
-          default:
-            route = '/MemberDashboard';
-        }
-
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text("Welcome, $role!")),
         );
-
         Navigator.pushReplacementNamed(context, route);
       }
     } on FirebaseAuthException catch (e) {
-      // 4️⃣ Handle login errors
-      String errorMessage;
-      switch (e.code) {
-        case 'user-not-found':
-          errorMessage = 'No user found for that email.';
-          break;
-        case 'wrong-password':
-          errorMessage = 'Incorrect password.';
-          break;
-        case 'invalid-email':
-          errorMessage = 'Invalid email format.';
-          break;
-        default:
-          errorMessage = e.message ?? 'Login failed. Please try again.';
-      }
-
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(errorMessage)));
+      // Handle errors
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
+
 
   @override
   Widget build(BuildContext context) {
